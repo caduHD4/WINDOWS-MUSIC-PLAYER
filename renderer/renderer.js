@@ -165,14 +165,44 @@ const state = {
   _playingFromPlaylistCard: false,
   queueSource: null, // { type: 'artist'|'album'|'playlist', name: string } | null (null = music library)
   settings: {},
+  metroFuseSettingsSchema: null,
+  providerCapabilities: [],
+  credentialStatus: {},
+  listenTogetherStatus: { connected: false, role: "none", roomCode: null },
   equalizer: new Array(10).fill(0),
   eqEnabled: true,
   volumeBoost: 1.0,
   recentlyPlayed: [],
   dynamicAccentColor: false,
+  onlineFeed: null,
+  onlineResults: [],
+  onlineQuery: "",
 };
 
 const audioEngine = AudioEngine.getInstance();
+let _applyingListenTogether = false;
+
+function _sendListenTogetherAction(action) {
+  if (_applyingListenTogether || state.listenTogetherStatus?.role !== "host") return;
+  window.novaAPI.invoke("metrofuse:listen-together", { command: "action", action }).catch(() => {});
+}
+
+async function _applyListenTogetherAction(payload) {
+  if (!payload || state.listenTogetherStatus?.role !== "guest") return;
+  _applyingListenTogether = true;
+  try {
+    if (payload.action === "change_track" && payload.trackInfo) {
+      const info = payload.trackInfo; const existing = state.queue.find((track) => String(track.id) === String(info.id));
+      await playTrack(existing || { id: info.id, source: "youtubeMusic", type: "song", title: info.title, artist: info.artist, artists: [{ name: info.artist }], album: info.album ? { title: info.album } : null, durationSeconds: info.duration / 1000, thumbnailUrl: info.thumbnail });
+    } else if (payload.action === "play") {
+      if (payload.position != null) audioEngine.seek(payload.position / 1000); await audioEngine.play();
+    } else if (payload.action === "pause") { audioEngine.pause(); }
+    else if (payload.action === "seek") { audioEngine.seek((payload.position || 0) / 1000); }
+    else if (payload.action === "skip_next") playNext();
+    else if (payload.action === "skip_prev") playPrevious();
+    else if (payload.action === "set_volume" && payload.volume != null) audioEngine.setVolume(payload.volume);
+  } finally { setTimeout(() => { _applyingListenTogether = false; }, 150); }
+}
 let eqEngine = null;
 
 /**
@@ -907,6 +937,7 @@ function _resolveCoverArtSrc(track) {
     }
     return _getCoverArtDisplayUrl(track._thumb);
   }
+  if (track.thumbnailUrl) return track.thumbnailUrl;
   return "";
 }
 
@@ -1367,6 +1398,7 @@ function _saveSectionScroll(section) {
 // Virtual sections (library, queue) still use #track-list as before.
 const _PANEL_SECTIONS = [
   "home",
+  "online",
   "albums",
   "artists",
   "playlists",
@@ -2269,6 +2301,17 @@ document.addEventListener("DOMContentLoaded", async () => {
     playPrevious();
   });
 
+  window.novaAPI.on("metrofuse:listen-together-event", ({ type, payload }) => {
+    if (type === "status") { state.listenTogetherStatus = { ...payload }; if (state.activeNavSection === "settings") renderSettings(); }
+    else if (type === "sync_playback") void _applyListenTogetherAction(payload);
+    else if (type === "room_created") showToast(`Sala criada: ${payload.roomCode}`);
+    else if (type === "join_approved") showToast(`Conectado à sala ${payload.roomCode}`);
+    else if (type === "join_request") {
+      if (window.confirm(`${payload.username} quer entrar na sala. Aprovar?`)) window.novaAPI.invoke("metrofuse:listen-together", { command: "approve", userId: payload.userId });
+      else window.novaAPI.invoke("metrofuse:listen-together", { command: "reject", userId: payload.userId });
+    } else if (type === "error" || type === "join_rejected" || type === "kicked") showToast(payload.message || payload.reason || "Erro no Ouvir juntos");
+  });
+
   // Check for file opened on startup
   window.novaAPI
     .invoke("app:get-startup-file")
@@ -2703,6 +2746,7 @@ function _updateToolbarVisibility(section) {
     }
     const sectionNames = {
       albums: "Albums",
+      online: "Explorar",
       artists: "Artists",
       playlists: "Playlists",
       queue: "Play Queue",
@@ -2735,6 +2779,10 @@ function _navigateTo(section) {
     case "home":
       title.textContent = "Home";
       _showCached("home", renderHome);
+      break;
+    case "online":
+      title.textContent = "Explorar";
+      _showCached("online", renderOnlineCatalog);
       break;
     case "library":
       title.textContent = "Music";
@@ -2800,6 +2848,12 @@ function _wireSearch() {
     const q = normalizeSearchText(e.target.value.trim());
     clearTimeout(searchDebounceTimer);
     searchDebounceTimer = setTimeout(() => {
+      if (state.activeNavSection === "online") {
+        state.onlineQuery = e.target.value.trim();
+        _panelDirty.online = true;
+        _reRenderPanel("online", renderOnlineCatalog);
+        return;
+      }
       if (!q) {
         state.filteredTracks = [...state.tracks];
       } else {
@@ -5186,9 +5240,17 @@ async function _loadRemainingPages(startPage, pageSize, totalTracks) {
 
 async function _loadSettings() {
   try {
-    const result = await window.novaAPI.invoke("settings:get-all");
+    const [result, schemaResult, providersResult, credentialResult] = await Promise.all([
+      window.novaAPI.invoke("settings:get-all"),
+      window.novaAPI.invoke("metrofuse:settings-schema"),
+      window.novaAPI.invoke("metrofuse:providers"),
+      window.novaAPI.invoke("metrofuse:credential-status"),
+    ]);
     if (!result.success) return;
     state.settings = result.settings || {};
+    if (schemaResult?.success) state.metroFuseSettingsSchema = schemaResult.schema;
+    if (providersResult?.success) state.providerCapabilities = providersResult.providers || [];
+    if (credentialResult?.success) state.credentialStatus = credentialResult.credentials || {};
     // v1.1.4 — One-time thumbnail migration: delete old 48px/96px WebP
     // files so the new 128px versions get generated fresh. Also clears
     // stale IDB batch48::/batch96:: entries. Gated by _thumbMigrationV114
@@ -5300,9 +5362,45 @@ async function saveSetting(key, value) {
   state.settings[key] = value;
   try {
     await window.novaAPI.invoke("settings:set", key, value);
+    if (["audioQuality", "audioProviderOrder", "nextTrackPreloadCount", "cacheEnabled"].includes(key)) {
+      window.novaAPI.invoke("metrofuse:cancel-preloads").catch(() => {});
+      _scheduleNextTrackPreload();
+    }
   } catch (err) {
     console.warn("Setting save failed:", key, err);
   }
+}
+
+let _preloadDebounce = null;
+function _scheduleNextTrackPreload() {
+  clearTimeout(_preloadDebounce);
+  _preloadDebounce = setTimeout(() => {
+    const count = Math.max(0, Math.min(10, Number(state.settings.nextTrackPreloadCount) || 0));
+    if (!state.settings.cacheEnabled || count === 0 || state.repeatMode === "one" || !state.currentTrack) {
+      window.novaAPI.invoke("metrofuse:cancel-preloads").catch(() => {});
+      return;
+    }
+    const wanted = [];
+    const seen = new Set([state.currentTrack.id]);
+    let index = state.queueIndex + 1;
+    let inspected = 0;
+    while (wanted.length < count && inspected < state.queue.length) {
+      if (index >= state.queue.length) {
+        if (state.repeatMode !== "all") break;
+        index = 0;
+      }
+      const track = state.queue[index++];
+      inspected++;
+      if (!track?.source || seen.has(track.id)) continue;
+      seen.add(track.id);
+      wanted.push(track);
+    }
+    window.novaAPI.invoke("metrofuse:preload-window", {
+      tracks: wanted,
+      count,
+      quality: state.settings.audioQuality || "auto",
+    }).catch((error) => console.debug("[NextTrackPreload]", error?.message));
+  }, 250);
 }
 
 function _updateQueueHeaderTitle() {
@@ -5323,6 +5421,7 @@ function _persistQueue() {
       source: state.queueSource,
     });
   } catch (_) {}
+  _scheduleNextTrackPreload();
 }
 
 function renderSectionSurface(html) {
@@ -5895,6 +5994,223 @@ function _restoreFullQueue() {
   }
 }
 
+let _onlineRenderGeneration = 0;
+
+function _onlineCard(item) {
+  const art = escapeHtml(item.thumbnailUrl || "");
+  const playable = !!item.id && /song|video|unknown/i.test(item.type || "song");
+  const overrideKey = `${item.source || "catalog"}:${item.id || ""}`;
+  const selectedProvider = item.providerOverride || state.settings.providerMatchOverrides?.[overrideKey] || "";
+  return `
+    <article class="online-card" data-online-id="${escapeHtml(item.id || item.browseId || "")}">
+      <div class="online-card-art">
+        ${art ? `<img src="${art}" alt="" loading="lazy">` : '<div class="online-card-placeholder">♫</div>'}
+        ${playable ? '<button class="online-play" aria-label="Reproduzir">▶</button>' : ""}
+      </div>
+      <div class="online-card-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title || "Sem título")}</div>
+      <div class="online-card-subtitle">${escapeHtml(item.artist || item.album?.title || "YouTube Music")}</div>
+      <select class="online-provider" aria-label="Fonte de áudio">
+        <option value="">Fonte automática</option>
+        ${state.providerCapabilities.map((provider) => `<option value="${escapeHtml(provider.id)}"${selectedProvider === provider.id ? " selected" : ""}>${escapeHtml(provider.name)}</option>`).join("")}
+      </select>
+    </article>`;
+}
+
+function _wireOnlineCards(items) {
+  const surface = getSectionSurface();
+  const byId = new Map(items.filter((item) => item.id).map((item) => [String(item.id), item]));
+  surface?.querySelectorAll(".online-play").forEach((button) => {
+    button.addEventListener("click", (event) => {
+      event.stopPropagation();
+      const card = button.closest("[data-online-id]");
+      const selected = byId.get(card?.dataset.onlineId || "");
+      if (!selected) return;
+      const queue = items.filter((item) => item.id && /song|video|unknown/i.test(item.type || "song"));
+      state.queue = queue;
+      state.queueIndex = Math.max(0, queue.findIndex((item) => item.id === selected.id));
+      state.queueSource = { type: "online", name: "YouTube Music" };
+      playTrack(selected);
+    });
+  });
+  surface?.querySelectorAll(".online-provider").forEach((select) => {
+    select.addEventListener("click", (event) => event.stopPropagation());
+    select.addEventListener("change", () => {
+      const card = select.closest("[data-online-id]");
+      const item = byId.get(card?.dataset.onlineId || "");
+      if (item) {
+        item.providerOverride = select.value || undefined;
+        const key = `${item.source || "catalog"}:${item.id}`;
+        const overrides = { ...(state.settings.providerMatchOverrides || {}) };
+        if (select.value) overrides[key] = select.value;
+        else delete overrides[key];
+        saveSetting("providerMatchOverrides", overrides);
+      }
+    });
+  });
+}
+
+async function renderOnlineCatalog() {
+  const generation = ++_onlineRenderGeneration;
+  const query = state.onlineQuery.trim();
+  renderSectionSurface(`
+    <div class="online-catalog">
+      <div class="online-hero"><div class="section-kicker">METROFUSE+ DESKTOP</div><h2>${query ? `Resultados para “${escapeHtml(query)}”` : "YouTube Music"}</h2><p>${query ? "Buscando no catálogo on-line…" : "Carregando recomendações do catálogo padrão…"}</p></div>
+      <div class="online-loading" role="status">Carregando…</div>
+    </div>`);
+
+  try {
+    if (query) {
+      const response = await window.novaAPI.invoke("metrofuse:catalog-search", {
+        source: "youtubeMusic",
+        query,
+        type: "song",
+      });
+      if (!response?.success) throw new Error(response?.error || "A pesquisa falhou.");
+      state.onlineResults = response.items || [];
+      if (generation !== _onlineRenderGeneration || state.activeNavSection !== "online") return;
+      const items = state.onlineResults || [];
+      renderSectionSurface(`
+        <div class="online-catalog">
+          <div class="online-hero"><div class="section-kicker">YOUTUBE MUSIC</div><h2>Resultados para “${escapeHtml(query)}”</h2><p>${items.length} resultados encontrados</p></div>
+          <section class="online-section"><div class="online-grid">${items.map(_onlineCard).join("") || '<div class="online-empty">Nenhuma música encontrada.</div>'}</div></section>
+        </div>`);
+      _wireOnlineCards(items);
+      return;
+    }
+
+    const response = await window.novaAPI.invoke("metrofuse:catalog-home", "youtubeMusic");
+    if (!response?.success) throw new Error(response?.error || "O catálogo falhou.");
+    state.onlineFeed = response.feed;
+    if (generation !== _onlineRenderGeneration || state.activeNavSection !== "online") return;
+    const sections = (state.onlineFeed?.sections || []).filter((section) => section.items?.length);
+    const allItems = sections.flatMap((section) => section.items);
+    renderSectionSurface(`
+      <div class="online-catalog">
+        <div class="online-hero"><div class="section-kicker">METROFUSE+ DESKTOP</div><h2>Ouça algo novo</h2><p>Catálogo inicial: YouTube Music • Região ${escapeHtml(state.settings.contentCountry || "BR")}</p></div>
+        ${sections.map((section) => `<section class="online-section"><h3>${escapeHtml(section.title || "Para você")}</h3><div class="online-grid">${section.items.map(_onlineCard).join("")}</div></section>`).join("")}
+      </div>`);
+    _wireOnlineCards(allItems);
+  } catch (error) {
+    if (generation !== _onlineRenderGeneration) return;
+    renderSectionSurface(`
+      <div class="online-catalog"><div class="online-hero"><div class="section-kicker">YOUTUBE MUSIC</div><h2>Catálogo indisponível</h2><p>${escapeHtml(error?.message || "Não foi possível acessar o catálogo agora.")}</p><button id="online-retry" class="online-retry">Tentar novamente</button></div></div>`);
+    $("online-retry")?.addEventListener("click", () => renderOnlineCatalog());
+  }
+}
+
+const _metroFuseCategoryNames = {
+  general: "Geral",
+  content: "Conteúdo",
+  playback: "Reprodução",
+  cache: "Cache e downloads",
+  lyrics: "Letras",
+  appearance: "Aparência",
+  integrations: "Integrações",
+  privacy: "Privacidade",
+  experiments: "Experimental",
+};
+
+function _settingLabel(key) {
+  return key.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/^./, (letter) => letter.toUpperCase());
+}
+
+function _metroFuseControl(key, definition) {
+  const value = state.settings[key] ?? definition.default;
+  const common = `data-metrouse-setting="${escapeHtml(key)}"${definition.locked ? " disabled" : ""}`;
+  if (definition.type === "boolean") {
+    return `<input type="checkbox" ${common}${value ? " checked" : ""}>`;
+  }
+  if (definition.type === "enum") {
+    return `<select ${common}>${definition.values.map((option) => `<option value="${escapeHtml(option)}"${option === value ? " selected" : ""}>${escapeHtml(option)}</option>`).join("")}</select>`;
+  }
+  if (definition.type === "number") {
+    const step = definition.integer ? 1 : 0.25;
+    return `<div class="metrofuse-range"><input type="range" ${common} min="${definition.min}" max="${definition.max}" step="${step}" value="${value}"><output>${escapeHtml(value)}</output></div>`;
+  }
+  if (definition.type === "color") return `<input type="color" ${common} value="${escapeHtml(value)}">`;
+  const text = Array.isArray(value) ? value.join(", ") : value;
+  return `<input type="text" ${common} value="${escapeHtml(text)}">`;
+}
+
+function _renderMetroFuseSettingsPanels() {
+  const schema = state.metroFuseSettingsSchema;
+  if (!schema) return "";
+  const providers = state.providerCapabilities.map((provider) => provider.name).join(", ") || "nenhum";
+  return `<div class="metrofuse-settings-heading"><div class="section-kicker">METROFUSE+ DESKTOP</div><h2>Configurações avançadas</h2><p>Backends ativos: ${escapeHtml(providers)}. Recursos exclusivos do Android não são exibidos.</p></div>
+    <div class="settings-layout metrofuse-settings-grid">
+      <div class="section-panel">
+        <div class="section-panel-title">Credenciais protegidas</div>
+        ${[
+          ["instagramCookie", "Cookie do Instagram (sessionid + ds_user_id)"],
+          ["spotifyCookie", "Cookie do Spotify (sp_dc)"],
+          ["lastFmApiKey", "Last.fm API key"],
+          ["lastFmSecret", "Last.fm shared secret"],
+          ["lastFmSession", "Last.fm session key"],
+        ].map(([key, label]) => `<label class="settings-row metrofuse-setting-row"><span>${label}<small>${state.credentialStatus[key] ? "Configurado" : "Não configurado"}</small></span><span class="metrofuse-secret-control"><input type="password" data-metrouse-secret="${key}" placeholder="${state.credentialStatus[key] ? "••••••••" : "Inserir"}"><button type="button" data-metrouse-secret-save="${key}">Salvar</button></span></label>`).join("")}
+        <label class="settings-row metrofuse-setting-row"><span>Entrar no Last.fm<small>A senha é usada uma vez e não é salva.</small></span><span class="metrofuse-secret-control"><input id="lastfm-login-user" type="text" placeholder="Usuário"><input id="lastfm-login-password" type="password" placeholder="Senha"><button type="button" id="lastfm-login-button">Entrar</button></span></label>
+      </div>
+      <div class="section-panel">
+        <div class="section-panel-title">Ouvir juntos</div>
+        <label class="settings-row metrofuse-setting-row"><span>Nome</span><input id="listen-together-username" type="text" value="${escapeHtml(state.settings.listenTogetherUsername || "Desktop user")}"></label>
+        <label class="settings-row metrofuse-setting-row"><span>Código da sala</span><input id="listen-together-room" type="text" maxlength="12" value="${escapeHtml(state.listenTogetherStatus.roomCode || "")}"></label>
+        <div class="settings-row"><span>Status<small>${escapeHtml(state.listenTogetherStatus.connected ? `${state.listenTogetherStatus.role}: ${state.listenTogetherStatus.roomCode || "conectado"}` : "Desconectado")}</small></span><span class="metrofuse-secret-control"><button type="button" id="listen-together-create">Criar</button><button type="button" id="listen-together-join">Entrar</button><button type="button" id="listen-together-leave">Sair</button></span></div>
+      </div>
+      ${Object.entries(schema).map(([category, definitions]) => `
+        <div class="section-panel">
+          <div class="section-panel-title">${escapeHtml(_metroFuseCategoryNames[category] || category)}</div>
+          ${Object.entries(definitions).filter(([, definition]) => !definition.hidden).map(([key, definition]) => `
+            <label class="settings-row metrofuse-setting-row">
+              <span>${escapeHtml(_settingLabel(key))}${definition.locked ? '<small>Protegido</small>' : ""}</span>
+              ${_metroFuseControl(key, definition)}
+            </label>`).join("")}
+        </div>`).join("")}
+    </div>`;
+}
+
+function _wireMetroFuseSettings() {
+  document.querySelectorAll("[data-metrouse-setting]").forEach((control) => {
+    const updateOutput = () => {
+      if (control.type === "range") control.parentElement?.querySelector("output")?.replaceChildren(control.value);
+    };
+    control.addEventListener("input", updateOutput);
+    control.addEventListener("change", async () => {
+      const key = control.dataset.metrouseSetting;
+      const categories = state.metroFuseSettingsSchema || {};
+      const definition = Object.values(categories).find((entries) => entries[key])?.[key];
+      if (!definition) return;
+      let value;
+      if (definition.type === "boolean") value = control.checked;
+      else if (definition.type === "number") value = Number(control.value);
+      else if (definition.type === "array") value = control.value.split(",").map((item) => item.trim()).filter(Boolean);
+      else value = control.value;
+      await saveSetting(key, value);
+    });
+  });
+  document.querySelectorAll("[data-metrouse-secret-save]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const key = button.dataset.metrouseSecretSave; const input = document.querySelector(`[data-metrouse-secret="${key}"]`);
+      const response = await window.novaAPI.invoke("metrofuse:set-credential", { key, value: input?.value || "" });
+      if (!response?.success) { showToast(response?.error || "Não foi possível salvar a credencial."); return; }
+      state.credentialStatus[key] = response.present; if (input) input.value = ""; renderSettings();
+    });
+  });
+  const listenCommand = async (command) => {
+    const username = $("listen-together-username")?.value?.trim() || "Desktop user"; const roomCode = $("listen-together-room")?.value?.trim() || "";
+    await saveSetting("listenTogetherUsername", username);
+    const response = await window.novaAPI.invoke("metrofuse:listen-together", { command, username, roomCode });
+    if (!response?.success) showToast(response?.error || "Falha no Ouvir juntos.");
+  };
+  $("listen-together-create")?.addEventListener("click", () => listenCommand("create"));
+  $("listen-together-join")?.addEventListener("click", () => listenCommand("join"));
+  $("listen-together-leave")?.addEventListener("click", () => listenCommand("leave"));
+  $("lastfm-login-button")?.addEventListener("click", async () => {
+    const username = $("lastfm-login-user")?.value?.trim() || ""; const password = $("lastfm-login-password")?.value || "";
+    const response = await window.novaAPI.invoke("metrofuse:lastfm-login", { username, password });
+    if (!response?.success) { showToast(response?.error || "Falha no login Last.fm"); return; }
+    state.credentialStatus.lastFmSession = true; await saveSetting("lastFmUsername", response.username || username); renderSettings();
+  });
+}
+
 function renderSettings() {
   const accentPresets = [
     { color: "#1ed760", label: "Spotify Green" },
@@ -6062,6 +6378,7 @@ function renderSettings() {
         <button class="settings-row action" id="settings-open-library" style="margin-top:12px;">Back to Music Library</button>
       </div>
     </div>
+    ${_renderMetroFuseSettingsPanels()}
 
     <div style="height:30px;"></div>
   `);
@@ -6076,6 +6393,7 @@ function renderSettings() {
     hardware.checked = state.settings.hardwareAcceleration !== false;
   if (expandedSidebar)
     expandedSidebar.checked = !!state.settings.expandedSidebar;
+  _wireMetroFuseSettings();
 
   shuffle?.addEventListener("change", async (e) => {
     state.shuffleEnabled = e.target.checked;
@@ -11247,6 +11565,8 @@ function updateActiveTrackRows(previousId, nextId) {
 // ─── Playback ─────────────────────────────────────────────────────
 async function playTrack(track) {
   if (!track) return;
+  const overrideKey = `${track.source || "catalog"}:${track.id || ""}`;
+  track.providerOverride = track.providerOverride || state.settings.providerMatchOverrides?.[overrideKey];
   const previousTrackId = state.currentTrack?.id || null;
   state.currentTrack = track;
   if (!state._playingFromPlaylistCard) {
@@ -11380,6 +11700,7 @@ async function playTrack(track) {
   updateActiveTrackRows(previousTrackId, track.id);
   _syncHeartButton();
   _fetchLyrics(track);
+  void _loadSpotifyCanvas(track);
 
   // Lazy-init audio
   if (!audioEngine._isInitialized) {
@@ -11396,12 +11717,34 @@ async function playTrack(track) {
     // AbortError: "play() interrupted by load()". loadTrack now resolves on
     // loadedmetadata (headers read, ~50-200ms) instead of canplay
     // (full buffer, 500ms-5s on HDD), so this sequence is still very fast.
-    await audioEngine.loadTrack(track.filePath);
+    let playbackSource = track.filePath;
+    if (!playbackSource && track.source) {
+      const response = await window.novaAPI.invoke("metrofuse:resolve-stream", {
+        track,
+        providerId: track.providerOverride || undefined,
+        quality: state.settings.audioQuality || "auto",
+      });
+      if (!response?.success) throw new Error(response?.error || "Falha ao resolver o áudio.");
+      const resolution = response.resolution;
+      playbackSource = resolution?.url;
+      if (!playbackSource) throw new Error("O provedor não retornou um stream reproduzível.");
+      track._streamInfo = {
+        cacheKey: resolution.cacheKey,
+        provider: resolution.providerId,
+        bitrate: resolution.bitrate,
+        mimeType: resolution.mimeType,
+        expiresAt: resolution.expiresAt,
+      };
+    }
+    if (!playbackSource) throw new Error("A música não possui uma fonte de áudio.");
+    await audioEngine.loadTrack(playbackSource);
     await audioEngine.play();
     ensureEQEngine();
     state.isPlaying = true;
     _updatePlayPauseIcon(true);
     _updateMediaSession(track);
+    _sendListenTogetherAction({ action: "change_track", trackId: track.id, trackInfo: { id: String(track.id || ""), title: track.title || "", artist: getArtistText(track), album: track.album?.title || track.album || "", duration: Math.round((audioEngine.getDurationOrZero() || track.durationSeconds || track.duration || 0) * 1000), thumbnail: track.thumbnailUrl || "" } });
+    _sendListenTogetherAction({ action: "play", position: Math.round(audioEngine.getCurrentTime() * 1000) });
     // Reset consecutive failures on successful play
     state.consecutiveFailures = 0;
     // Deferred IPC writes — now that audio is playing, disk IO can't block playback start.
@@ -11448,6 +11791,26 @@ async function playTrack(track) {
     // Effortlessly skip to next track
     playNext();
   }
+}
+
+let _canvasGeneration = 0;
+async function _loadSpotifyCanvas(track) {
+  const video = $("spotify-canvas-video"); if (!video) return;
+  const generation = ++_canvasGeneration;
+  video.classList.remove("active"); video.pause(); video.removeAttribute("src");
+  if (!state.settings.spotifyCanvasEnabled || !track) return;
+  try {
+    const response = await window.novaAPI.invoke("metrofuse:spotify-canvas", track);
+    if (generation !== _canvasGeneration || !response?.success || !response.canvas?.url) return;
+    video.src = response.canvas.url; video.load();
+    await video.play(); if (generation === _canvasGeneration) video.classList.add("active");
+  } catch (error) { console.debug("[SpotifyCanvas] unavailable", error.message); }
+}
+
+let _lastIntegrationUpdate = 0;
+function _syncPlaybackIntegrations(position, duration, force = false) {
+  const now = Date.now(); if (!force && now - _lastIntegrationUpdate < 5000) return; _lastIntegrationUpdate = now;
+  window.novaAPI.invoke("metrofuse:playback-state", { track: state.currentTrack, playing: state.isPlaying, position: Number(position) || 0, duration: Number(duration) || 0 }).catch(() => {});
 }
 
 function _smtcStatus(status) {
@@ -12344,6 +12707,7 @@ function _setupAudioEvents() {
     const dur =
       isFinite(data.duration) && data.duration > 0 ? data.duration : 0;
     const pct = dur > 0 ? cur / dur : 0;
+    _syncPlaybackIntegrations(cur, dur);
 
     if (!isSeeking) {
       if (squigglyNP) squigglyNP.setProgress(pct);
@@ -12409,6 +12773,9 @@ function _setupAudioEvents() {
     _updatePlayPauseIcon(true);
     if (squigglyNP) squigglyNP.setPlaying(true);
     if (squigglyOV) squigglyOV.setPlaying(true);
+    $("spotify-canvas-video")?.play().catch(() => {});
+    _syncPlaybackIntegrations(audioEngine.getCurrentTime(), audioEngine.getDurationOrZero(), true);
+    _sendListenTogetherAction({ action: "play", position: Math.round(audioEngine.getCurrentTime() * 1000) });
   });
   audioEngine.on("pause", () => {
     state.isPlaying = false;
@@ -12419,6 +12786,9 @@ function _setupAudioEvents() {
     _updatePlayPauseIcon(false);
     if (squigglyNP) squigglyNP.setPlaying(false);
     if (squigglyOV) squigglyOV.setPlaying(false);
+    $("spotify-canvas-video")?.pause();
+    _syncPlaybackIntegrations(audioEngine.getCurrentTime(), audioEngine.getDurationOrZero(), true);
+    _sendListenTogetherAction({ action: "pause", position: Math.round(audioEngine.getCurrentTime() * 1000) });
   });
   audioEngine.on("error", (data) => {
     console.error("Playback error:", data.error, "(code", data.code + ")");
@@ -14097,5 +14467,3 @@ closePlaylistMenus = function () {
     ovAddBtn.dataset.tooltip = "Playlist";
   }
 };
-
-

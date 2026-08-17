@@ -14,6 +14,8 @@ esbuild
       "node-id3", // Must be external — MP3 tag writing
       "electron-updater", // Must be external — contains dynamic requires
       "chokidar", // Must be external — used by electron-updater
+      "youtubei.js", // ESM-only; loaded lazily by the YouTube Music provider
+      "ffmpeg-static", // executable must remain outside the JS bundle/asar
     ],
     outfile: "main/main.bundle.js",
     minify: process.env.NODE_ENV === "production",

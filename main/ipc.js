@@ -34,6 +34,20 @@ const { ensureDirSync } = require("./windowManager");
 const ManifestWriter = require("./manifest");
 const ManifestIPC = require("./manifestIPC");
 const ManifestReader = require("./manifestReader");
+const MetroFuseService = require("./metrofuse/service");
+const CredentialVault = require("./metrofuse/credentialVault");
+const DiscordPresence = require("./metrofuse/integrations/discordPresence");
+const LastFmClient = require("./metrofuse/integrations/lastFm");
+const SpotifyCanvas = require("./metrofuse/integrations/spotifyCanvas");
+const ListenTogether = require("./metrofuse/integrations/listenTogether");
+const streamCache = require("./metrofuse/streamCache");
+const { targetBytesForDistance } = require("./metrofuse/preloadPolicy");
+const {
+  DESKTOP_SETTINGS,
+  FLAT_SCHEMA: METROFUSE_SETTINGS_SCHEMA,
+  defaultsFromSchema,
+  normalizeSetting,
+} = require("./metrofuse/settingsSchema");
 
 // ─── Supported Audio Formats ────────────────────────────────────────
 const SUPPORTED_FORMATS = [
@@ -90,6 +104,7 @@ const DEFAULT_SETTINGS = {
   alwaysOnTop: false,
   hardwareAcceleration: true,
   outputDevice: "default",
+  ...defaultsFromSchema(),
 };
 
 // ─── Helpers ────────────────────────────────────────────────────────
@@ -907,6 +922,211 @@ function registerIPCHandlers(mainWindow, smtcBridge) {
   db.exec("DROP INDEX IF EXISTS idx_tracks_album;");
   db.exec("DROP INDEX IF EXISTS idx_tracks_date_added;");
   db.exec(DB_SCHEMA);
+
+  const initialSettings = readJSON(SETTINGS_FILE, { ...DEFAULT_SETTINGS });
+  const credentialVault = new CredentialVault(DATA_DIR);
+  const discordPresence = new DiscordPresence();
+  const lastFm = new LastFmClient({ getCredential: (key) => credentialVault.get(key) });
+  const spotifyCanvas = new SpotifyCanvas({ getCredential: (key) => credentialVault.get(key) });
+  const listenTogether = new ListenTogether({ emit: (type, payload) => BrowserWindow.getAllWindows().forEach((window) => window.webContents.send("metrofuse:listen-together-event", { type, payload })) });
+  let scrobbleKey = null;
+  let scrobbledKey = null;
+  let scrobbleStartedAt = 0;
+  const metroFuseService = new MetroFuseService({
+    getSettings: () => readJSON(SETTINGS_FILE, { ...DEFAULT_SETTINGS }),
+    getCredential: (key) => credentialVault.get(key),
+    youtubeMusic: {
+      language: initialSettings.contentLanguage || "pt",
+      country: initialSettings.contentCountry || "BR",
+    },
+  });
+  streamCache.configure(DATA_DIR, initialSettings.maxSongCacheMb);
+  let preloadController = null;
+  const cancelPreloads = () => {
+    preloadController?.abort();
+    preloadController = null;
+  };
+
+  ipcMain.handle("metrofuse:settings-schema", async () => ({
+    success: true,
+    schema: DESKTOP_SETTINGS,
+  }));
+
+  const credentialKeys = ["instagramCookie", "spotifyCookie", "lastFmApiKey", "lastFmSecret", "lastFmSession"];
+  ipcMain.handle("metrofuse:credential-status", async () => ({
+    success: true,
+    encryptionAvailable: credentialVault.available(),
+    credentials: credentialVault.status(credentialKeys),
+  }));
+  ipcMain.handle("metrofuse:set-credential", async (_event, request) => {
+    try {
+      if (!credentialKeys.includes(request?.key)) throw new Error("Unsupported credential key");
+      credentialVault.set(request.key, request.value);
+      return { success: true, present: credentialVault.has(request.key) };
+    } catch (error) { return { success: false, error: error.message }; }
+  });
+  ipcMain.handle("metrofuse:lastfm-login", async (_event, request) => {
+    try {
+      const payload = await lastFm.mobileSession(String(request?.username || ""), String(request?.password || ""));
+      const session = payload?.session?.key; if (!session) throw new Error(payload?.message || "Last.fm returned no session");
+      credentialVault.set("lastFmSession", session);
+      return { success: true, username: payload.session.name || request.username };
+    } catch (error) { return { success: false, error: error.message }; }
+  });
+  ipcMain.handle("metrofuse:lastfm-love", async (_event, request) => {
+    try { await lastFm.love(request?.track || {}, request?.loved !== false); return { success: true }; }
+    catch (error) { return { success: false, error: error.message }; }
+  });
+  ipcMain.handle("metrofuse:spotify-canvas", async (_event, track) => {
+    try { return { success: true, canvas: await spotifyCanvas.resolve(track || {}) }; }
+    catch (error) { return { success: false, error: error.message }; }
+  });
+  ipcMain.handle("metrofuse:listen-together", async (_event, request) => {
+    try {
+      const settings = readJSON(SETTINGS_FILE, { ...DEFAULT_SETTINGS }); const server = request?.server || settings.listenTogetherServer;
+      if (request?.command === "create") await listenTogether.create(server, String(request.username || "Desktop user"));
+      else if (request?.command === "join") await listenTogether.join(server, String(request.roomCode || ""), String(request.username || "Desktop user"));
+      else if (request?.command === "leave") listenTogether.leave();
+      else if (request?.command === "approve") listenTogether.approve(String(request.userId || ""));
+      else if (request?.command === "reject") listenTogether.reject(String(request.userId || ""), String(request.reason || ""));
+      else if (request?.command === "action") listenTogether.action(request.action || {});
+      else if (request?.command !== "status") throw new Error("Unknown Listen Together command");
+      return { success: true, status: listenTogether.status };
+    } catch (error) { return { success: false, error: error.message, status: listenTogether.status }; }
+  });
+  ipcMain.handle("metrofuse:playback-state", async (_event, state) => {
+    const settings = readJSON(SETTINGS_FILE, { ...DEFAULT_SETTINGS });
+    try { if (settings.discordPresence) await discordPresence.set(state, settings); else await discordPresence.clear(); } catch (_) {}
+    const track = state?.track; const key = track ? `${track.source || "local"}:${track.id || track.filePath || track.title}` : null;
+    if (key !== scrobbleKey) {
+      scrobbleKey = key; scrobbleStartedAt = Date.now();
+      if (settings.lastFmEnabled && track) {
+        if (settings.lastFmUseNowPlaying) void lastFm.nowPlaying(track).catch((error) => console.debug("[LastFM] now playing failed", error.message));
+      }
+    }
+    if (settings.lastFmEnabled && track && key !== scrobbledKey) {
+      const duration = Number(state.duration || track.durationSeconds || 0);
+      const threshold = Math.min(duration * (Number(settings.lastFmScrobblePercent) || 50) / 100, 240);
+      if (duration >= 30 && Number(state.position) >= threshold) {
+        scrobbledKey = key;
+        void lastFm.scrobble(track, scrobbleStartedAt).catch((error) => { scrobbledKey = null; console.debug("[LastFM] scrobble failed", error.message); });
+      }
+    }
+    return { success: true };
+  });
+
+  ipcMain.handle("metrofuse:providers", async () => ({
+    success: true,
+    providers: metroFuseService.registry.capabilities(),
+  }));
+
+  ipcMain.handle("metrofuse:provider-health", async (_event, providerId) => {
+    const provider = metroFuseService.registry.get(providerId);
+    if (!provider) return { success: false, error: `Unknown provider: ${providerId}` };
+    return { success: true, health: await provider.health({ settings: readJSON(SETTINGS_FILE, { ...DEFAULT_SETTINGS }) }) };
+  });
+
+  ipcMain.handle("metrofuse:catalog-home", async (_event, source = "youtubeMusic") => {
+    try {
+      return { success: true, feed: await metroFuseService.home(source) };
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  });
+
+  ipcMain.handle("metrofuse:catalog-search", async (_event, request) => {
+    try {
+      const source = request?.source || "youtubeMusic";
+      const query = typeof request?.query === "string" ? request.query : "";
+      return {
+        success: true,
+        items: await metroFuseService.search(source, query, { type: request?.type || "all" }),
+      };
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  });
+
+  ipcMain.handle("metrofuse:resolve-stream", async (_event, request) => {
+    try {
+      const settings = readJSON(SETTINGS_FILE, { ...DEFAULT_SETTINGS });
+      const track = request?.track;
+      const requestKey = `${track?.source || "catalog"}:${track?.id || ""}`;
+      if (settings.cacheEnabled !== false && track?.id) {
+        const cached = streamCache.findComplete(requestKey, {
+          providerId: request?.providerId,
+          quality: request?.quality || settings.audioQuality,
+          preferAnyQuality: settings.preferCachedAudio !== false,
+        });
+        if (cached) return { success: true, resolution: cached };
+      }
+      const resolved = await metroFuseService.resolve(track, {
+        providerId: request?.providerId,
+        quality: request?.quality || settings.audioQuality,
+        order: settings.audioProviderOrder,
+        settings,
+      });
+      const resolution = {
+        ...resolved,
+        requestKey,
+        requestedQuality: request?.quality || settings.audioQuality,
+      };
+      const internalUrl = settings.cacheEnabled === false ? resolution.url : streamCache.register(resolution);
+      return {
+        success: true,
+        resolution: { ...resolution, url: internalUrl, upstreamUrl: undefined },
+      };
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : String(error),
+        failures: error?.failures || [],
+      };
+    }
+  });
+
+  ipcMain.handle("metrofuse:preload-window", async (_event, request) => {
+    cancelPreloads();
+    const settings = readJSON(SETTINGS_FILE, { ...DEFAULT_SETTINGS });
+    const count = Math.max(0, Math.min(10, Number(request?.count ?? settings.nextTrackPreloadCount) || 0));
+    if (!settings.cacheEnabled || count === 0 || !Array.isArray(request?.tracks)) return { success: true, items: [] };
+    preloadController = new AbortController();
+    const signal = preloadController.signal;
+    const results = [];
+    try {
+      for (const [index, track] of request.tracks.slice(0, count).entries()) {
+        if (signal.aborted) break;
+        try {
+          const resolved = await metroFuseService.resolve(track, {
+            providerId: track.providerOverride,
+            quality: request?.quality || settings.audioQuality,
+            order: settings.audioProviderOrder,
+            settings,
+          });
+          const resolution = {
+            ...resolved,
+            requestKey: `${track?.source || "catalog"}:${track?.id || ""}`,
+            requestedQuality: request?.quality || settings.audioQuality,
+          };
+          const targetBytes = targetBytesForDistance(index + 1, resolution.bitrate);
+          const cached = await streamCache.prefetch(resolution, targetBytes, signal);
+          results.push({ id: track.id, distance: index + 1, targetBytes, ...cached });
+        } catch (error) {
+          if (signal.aborted) break;
+          console.debug("[NextTrackPreload] failed", track?.id, error.message);
+          results.push({ id: track?.id, distance: index + 1, error: error.message });
+        }
+      }
+      return { success: true, items: results, cancelled: signal.aborted };
+    } finally {
+      if (preloadController?.signal === signal) preloadController = null;
+    }
+  });
+
+  ipcMain.handle("metrofuse:cancel-preloads", async () => {
+    cancelPreloads();
+    return { success: true };
+  });
 
   migrateJsonToDb();
   migrateDbCovers();
@@ -3427,8 +3647,10 @@ function registerIPCHandlers(mainWindow, smtcBridge) {
   ipcMain.handle("settings:set", async (event, key, value) => {
     try {
       const settings = readJSON(SETTINGS_FILE, { ...DEFAULT_SETTINGS });
-      settings[key] = value;
+      settings[key] = METROFUSE_SETTINGS_SCHEMA[key] ? normalizeSetting(key, value) : value;
       writeJSON(SETTINGS_FILE, settings);
+      if (key === "maxSongCacheMb") streamCache.configure(DATA_DIR, settings.maxSongCacheMb);
+      if (["audioQuality", "audioProviderOrder", "cacheEnabled"].includes(key)) cancelPreloads();
       return { success: true };
     } catch (err) {
       return { success: false, error: err.message };

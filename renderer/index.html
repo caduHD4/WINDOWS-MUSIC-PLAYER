@@ -5,8 +5,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta http-equiv="Content-Security-Policy"
-    content="default-src 'self'; script-src 'self' 'unsafe-inline'; worker-src 'self' blob:; font-src 'self' https://fonts.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob: nova-media: https://is1-ssl.mzstatic.com https://is2-ssl.mzstatic.com https://is3-ssl.mzstatic.com https://is4-ssl.mzstatic.com https://is5-ssl.mzstatic.com https://e-cdns-images.dzcdn.net https://cdns-images.dzcdn.net https://cdn-images.dzcdn.net https://api.deezer.com; connect-src 'self' https://lrclib.net https://itunes.apple.com https://api.deezer.com;">
-  <title>NovaTune</title>
+    content="default-src 'self'; script-src 'self' 'unsafe-inline'; worker-src 'self' blob:; font-src 'self' https://fonts.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob: nova-media: https://*.ytimg.com https://*.googleusercontent.com https://is1-ssl.mzstatic.com https://is2-ssl.mzstatic.com https://is3-ssl.mzstatic.com https://is4-ssl.mzstatic.com https://is5-ssl.mzstatic.com https://e-cdns-images.dzcdn.net https://cdns-images.dzcdn.net https://cdn-images.dzcdn.net https://api.deezer.com; media-src 'self' blob: nova-media: https://*.googlevideo.com; connect-src 'self' https://lrclib.net https://itunes.apple.com https://api.deezer.com https://*.googlevideo.com;">
+  <title>MetroFuse+ Desktop</title>
   <!--
     PERFORMANCE: Only preload the ACTIVE font (Outfit) weights.
     Preloading all 6 fonts (both families) wastes ~1.5MB of network/memory
@@ -67,7 +67,7 @@
         </svg>
         <div class="splash-icon-glow"></div>
       </div>
-      <div class="splash-title">NovaTune</div>
+      <div class="splash-title">MetroFuse+ Desktop</div>
       <!--
         Subsystem status panel (v2.6 redesign) — populated by
         _renderSplashStatus() in renderer.js.
@@ -106,7 +106,7 @@
           </g>
         </svg>
       </div>
-      <span class="titlebar-name">NovaTune</span>
+      <span class="titlebar-name">MetroFuse+</span>
     </div>
   </div>
 
@@ -143,6 +143,14 @@
             <polyline points="9 22 9 12 15 12 15 22" />
           </svg>
           <span>Home</span>
+        </div>
+        <div class="nav-item" data-section="online">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10" />
+            <line x1="2" y1="12" x2="22" y2="12" />
+            <path d="M12 2a15.3 15.3 0 0 1 0 20M12 2a15.3 15.3 0 0 0 0 20" />
+          </svg>
+          <span>Explorar</span>
         </div>
         <div class="nav-item active" data-section="library">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
@@ -532,6 +540,7 @@
 
   <!-- NOW PLAYING OVERLAY -->
   <div class="np-overlay" id="np-overlay">
+    <video class="spotify-canvas-video" id="spotify-canvas-video" muted loop playsinline></video>
     <div class="np-overlay-bg" id="np-overlay-bg"></div>
     <div class="np-overlay-shade"></div>
     <div class="np-overlay-inner">

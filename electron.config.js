@@ -6,14 +6,14 @@
 const path = require('path');
 
 module.exports = {
-  appId: 'com.novatune.player',
-  productName: 'NovaTune',
-  copyright: '© 2024 NovaTune. All rights reserved.',
+  appId: 'com.metrolist.metrofuseplus.desktop',
+  productName: 'MetroFuse+ Desktop',
+  copyright: '© 2026 Sir Alex. MetroFuse+ Desktop modifications © 2026 caduHD4.',
 
   publish: {
     provider: 'github',
-    owner: 'novatune',
-    repo: 'player',
+    owner: 'caduHD4',
+    repo: 'WINDOWS-MUSIC-PLAYER',
     releaseType: 'release',
   },
 
@@ -22,7 +22,7 @@ module.exports = {
     buildResources: path.join(__dirname, 'assets')
   },
 
-  npmRebuild: false,
+  npmRebuild: true,
 
   files: [
     'main/**/*',
@@ -30,6 +30,8 @@ module.exports = {
     'assets/**/*',
     'package.json'
   ],
+
+  asarUnpack: ['node_modules/**/*.node', 'node_modules/ffmpeg-static/**/*'],
 
   fileAssociations: [
     { ext: 'mp3',  name: 'NovaTune.MP3',  description: 'MP3 Audio File',  mimeType: 'audio/mpeg' },
@@ -52,6 +54,12 @@ module.exports = {
     requestedExecutionLevel: 'asInvoker',
   },
 
+  linux: {
+    target: ['AppImage', 'deb'],
+    icon: path.join(__dirname, 'assets', 'icons', 'icon.png'),
+    category: 'AudioVideo',
+  },
+
   nsis: {
     oneClick: false,
     allowToChangeInstallationDirectory: true,
@@ -60,7 +68,7 @@ module.exports = {
     installerHeaderIcon: path.join(__dirname, 'assets', 'icons', 'icon.ico'),
     createDesktopShortcut: true,
     createStartMenuShortcut: true,
-    shortcutName: 'NovaTune',
+    shortcutName: 'MetroFuse+ Desktop',
     perMachine: false,
     differentialPackage: true,
   },

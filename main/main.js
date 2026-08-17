@@ -75,6 +75,7 @@ const fs = require("fs");
 const { URL, pathToFileURL } = require("url");
 const WindowStateManager = require("./windowManager");
 const registerIPCHandlers = require("./ipc");
+const streamCache = require("./metrofuse/streamCache");
 let SMTCBridge;
 try {
   SMTCBridge = require("./smtc");
@@ -306,7 +307,7 @@ function createMainWindow() {
     minHeight: 420,
     show: false,
     backgroundColor: "#121212",
-    title: "NovaTune",
+    title: "MetroFuse+ Desktop",
     titleBarStyle: "hidden",
     titleBarOverlay:
       process.platform === "win32"
@@ -613,7 +614,7 @@ app.whenReady().then(() => {
 
   try {
     if (process.platform === "win32") {
-      app.setAppUserModelId("com.novatune.player");
+      app.setAppUserModelId("com.metrolist.metrofuseplus.desktop");
     }
   } catch (err) {
     _logFatal("setAppUserModelId failed", err);
@@ -640,6 +641,12 @@ app.whenReady().then(() => {
           "Access-Control-Allow-Methods": "GET",
           "Access-Control-Allow-Headers": "Range",
         };
+
+        if (url.startsWith("nova-media://stream/")) {
+          const token = url.slice("nova-media://stream/".length).split(/[?#]/)[0];
+          if (!/^[a-f0-9]{64}$/.test(token)) return new Response("Invalid stream token", { status: 400 });
+          return streamCache.handle(request, token);
+        }
 
         // ── nova-media://art/{trackId} ──────────────────────────────
         if (url.startsWith("nova-media://art/")) {
@@ -1025,8 +1032,8 @@ app.whenReady().then(() => {
       try {
         const CURRENT_VERSION = require("../package.json").version || "1.0.0";
         const response = await net.fetch(
-          "https://api.github.com/repos/AnonymousV73X/WINDOWS-MUSIC-PLAYER/releases/latest",
-          { headers: { "User-Agent": "NovaTune-Update-Check" } },
+          "https://api.github.com/repos/caduHD4/WINDOWS-MUSIC-PLAYER/releases/latest",
+          { headers: { "User-Agent": "MetroFusePlus-Desktop-Update-Check" } },
         );
         if (response.ok) {
           const data = await response.json();
