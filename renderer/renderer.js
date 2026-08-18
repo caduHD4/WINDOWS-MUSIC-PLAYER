@@ -157,7 +157,7 @@ const state = {
   sortAsc: false,
   overlayOpen: false,
   sidebarOpen: false,
-  activeNavSection: "library",
+  activeNavSection: "online",
   playlists: [],
   favoritesPlaylistId: null,
   activePlaylistId: null,
@@ -2041,6 +2041,15 @@ document.addEventListener("DOMContentLoaded", async () => {
       return r;
     }),
   ]);
+
+  // MetroFuse+ is catalog-first: keep the local library available, but open
+  // the YouTube Music feed by default once settings are ready. _loadLibrary()
+  // renders the local list as part of its loading path, so this explicit
+  // navigation is required even though activeNavSection starts as "online".
+  $$(".nav-item[data-section]").forEach((item) => {
+    item.classList.toggle("active", item.dataset.section === "online");
+  });
+  _navigateTo("online");
 
   // Post-load: restore session state (depends on settings + library)
   // Since _loadLibrary returned instantly, the restored track might not be in state.tracks yet.
@@ -13834,6 +13843,11 @@ function _createFloatingNavCard() {
       id: "home",
       label: "Home",
       icon: '<path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/>',
+    },
+    {
+      id: "online",
+      label: "YouTube Music",
+      icon: '<circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 0 20M12 2a15.3 15.3 0 0 0 0 20"/>',
     },
     {
       id: "library",

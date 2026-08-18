@@ -6,7 +6,7 @@
   "scripts": {
     "build:main": "node esbuild.main.config.js",
     "start": "npm run build:main && electron .",
-    "dev": "electron .",
+    "dev": "npm run build:main && electron .",
     "build": "npm run build:main && electron-builder --win --linux --config electron.config.js",
     "build:win": "npm run build:main && electron-builder --win --config electron.config.js",
     "build:linux": "npm run build:main && electron-builder --linux --config electron.config.js",
