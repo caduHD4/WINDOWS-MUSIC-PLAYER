@@ -6833,3 +6833,39 @@ body.expanded-sidebar .sidebar-search {
   background: var(--green, #1DB954);
   color: #000;
 }
+/* MetroFuse+ online catalog */
+.online-catalog { padding: 18px 22px 60px; }
+.online-hero { padding: 24px; margin-bottom: 22px; border: 1px solid var(--border); border-radius: 18px; background: radial-gradient(circle at 85% 10%, color-mix(in srgb, var(--green) 22%, transparent), transparent 45%), var(--surface); }
+.online-hero h2 { margin: 5px 0 4px; font-size: clamp(24px, 3vw, 38px); letter-spacing: -1px; }
+.online-hero p { margin: 0; color: var(--text-secondary); }
+.online-section { margin: 0 0 26px; }
+.online-section h3 { margin: 0 0 12px; font-size: 18px; }
+.online-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: 14px; }
+.online-card { min-width: 0; padding: 10px; border-radius: 14px; background: color-mix(in srgb, var(--surface) 86%, transparent); transition: transform .16s ease, background .16s ease; }
+.online-card:hover { transform: translateY(-2px); background: var(--surface-2); }
+.online-card-art { position: relative; aspect-ratio: 1; overflow: hidden; border-radius: 11px; background: var(--surface-3); }
+.online-card-art img { width: 100%; height: 100%; display: block; object-fit: cover; }
+.online-card-placeholder { height: 100%; display: grid; place-items: center; font-size: 42px; color: var(--text-muted); }
+.online-play { position: absolute; right: 9px; bottom: 9px; width: 42px; height: 42px; border: 0; border-radius: 50%; background: var(--green); color: #07130a; font: 700 15px/1 inherit; opacity: 0; transform: translateY(5px); transition: opacity .16s ease, transform .16s ease; }
+.online-card:hover .online-play, .online-play:focus-visible { opacity: 1; transform: translateY(0); }
+.online-card-title { margin-top: 9px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; font-weight: 700; }
+.online-card-subtitle { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-secondary); font-size: 11px; }
+.online-provider { width: 100%; margin-top: 7px; padding: 5px 7px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface-2); color: var(--text-secondary); font: 10px/1.2 inherit; }
+.online-loading, .online-empty { padding: 30px; color: var(--text-secondary); text-align: center; }
+.online-retry { margin-top: 16px; border: 0; border-radius: 999px; padding: 10px 18px; background: var(--green); color: #08130a; font: 700 13px/1 inherit; }
+.metrofuse-settings-heading { margin: 32px 0 14px; padding: 0 4px; }
+.metrofuse-settings-heading h2 { margin: 4px 0; font-size: 22px; }
+.metrofuse-settings-heading p { margin: 0; color: var(--text-secondary); font-size: 12px; }
+.metrofuse-setting-row { gap: 14px; }
+.metrofuse-setting-row > span { display: flex; flex-direction: column; }
+.metrofuse-setting-row small { color: var(--text-muted); font-size: 9px; text-transform: uppercase; }
+.metrofuse-setting-row select, .metrofuse-setting-row input[type="text"] { min-width: 135px; max-width: 52%; padding: 6px 8px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface-2); color: var(--text-primary); font: 11px/1.2 inherit; }
+.metrofuse-range { display: flex; align-items: center; gap: 7px; min-width: 145px; }
+.metrofuse-range input { width: 115px; accent-color: var(--green); }
+.metrofuse-range output { min-width: 28px; color: var(--text-secondary); font-size: 11px; text-align: right; }
+.spotify-canvas-video {
+  position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
+  opacity: 0; transition: opacity .35s ease; pointer-events: none; z-index: 0;
+}
+.spotify-canvas-video.active { opacity: .58; }
+.np-overlay > *:not(.spotify-canvas-video):not(.np-overlay-bg) { position: relative; z-index: 2; }

@@ -1,5 +1,15 @@
 <!-- markdownlint-disable MD033 MD041 -->
 
+# MetroFuse+ Desktop
+
+Esta versão transforma a base visual do NovaTune no cliente desktop do MetroFuse+ para Windows e Linux. Inclui catálogo e pesquisa do YouTube Music em PT/BR, oito providers de áudio, cache em disco, preload adaptativo, Spotify Canvas, Discord Rich Presence, Last.fm, Ouvir Juntos, biblioteca local, letras, equalizador, SMTC no Windows e pacotes NSIS/AppImage/DEB.
+
+Consulte [docs/METROFUSE_DESKTOP.md](docs/METROFUSE_DESKTOP.md) para arquitetura, configuração, dependências externas e a matriz de compatibilidade. Recursos Android sem equivalente desktop (Android Auto, Media3 e permissões Android) não são anunciados como disponíveis.
+
+Este trabalho preserva a licença não comercial e o aviso de copyright do NovaTune. A documentação original da base segue abaixo para atribuição e histórico.
+
+---
+
 <div align="center">
 # NovaTune
 
@@ -950,4 +960,3 @@ MIT License — see [LICENSE](./LICENSE) for the full text.
 *If NovaTune brings you joy, star the repo and tell a friend.*
 
 </div>
-
